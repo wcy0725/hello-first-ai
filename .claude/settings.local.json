@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(export PATH=\"$HOME/.local/bin:$PATH\" && uv venv)",
+      "Bash(export PATH=\"$HOME/.local/bin:$PATH\" && uv add streamlit pyecharts pandas requests)",
+      "Bash(export PATH=\"$HOME/.local/bin:$PATH\" && uv init --name gdp-dashboard)",
+      "WebSearch",
+      "Bash(export PATH=\"$HOME/.local/bin:$PATH\" && uv add streamlit-echarts)"
+    ]
+  }
+}
