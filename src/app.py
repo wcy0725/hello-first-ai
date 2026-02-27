@@ -1,9 +1,11 @@
 """
 中国各省 GDP 数据可视化看板
-支持点击地图省份查看 GDP 柱状图
+使用 folium 和 streamlit-folium 实现地图与下拉框联动
 """
 
 import streamlit as st
+import folium
+from streamlit_folium import st_folium
 import json
 import pandas as pd
 
@@ -49,11 +51,14 @@ PROVINCE_NAME_MAP = {
     "新疆维吾尔自治区": "新疆",
     "台湾省": "台湾",
     "香港特别行政区": "香港",
-    "澳门特别行政区": "澳门"
+    "澳门特别行政区": "澳门",
+    # 南海诸岛 -> 海南
+    "南海诸岛": "海南",
+    "东沙群岛": "海南",
+    "西沙群岛": "海南",
+    "中沙群岛": "海南",
+    "南沙群岛": "海南"
 }
-
-# 反向映射：GDP 数据简称 -> GeoJSON 全称
-SHORT_TO_FULL_MAP = {v: k for k, v in PROVINCE_NAME_MAP.items()}
 
 # 加载 GDP 数据
 @st.cache_data
@@ -65,7 +70,7 @@ def load_gdp_data():
 @st.cache_data
 def load_china_geo():
     with open("data/china_geo.json", "r", encoding="utf-8") as f:
-        return f.read()
+        return json.load(f)
 
 gdp_data = load_gdp_data()
 china_geo = load_china_geo()
@@ -77,189 +82,140 @@ st.markdown("### 点击地图上的省份查看近 10 年 GDP 趋势")
 # 获取 2024 年数据用于地图
 gdp_2024 = {province: data["2024"] for province, data in gdp_data.items()}
 
-# 创建会话状态存储选中的省份
+# 初始化 session state
 if "selected_province" not in st.session_state:
     st.session_state.selected_province = "广东"
-
-# 检查是否有来自地图的点击事件
-def check_map_click():
-    if "map_click_province" in st.session_state:
-        province = st.session_state.map_click_province
-        del st.session_state.map_click_province
-        return province
-    return None
+if "last_clicked" not in st.session_state:
+    st.session_state.last_clicked = None
+if "last_clicked_props" not in st.session_state:
+    st.session_state.last_clicked_props = {}
 
 # 年份选择
-selected_year = st.selectbox(
-    "选择年份查看地图分布",
-    [str(y) for y in range(2024, 2014, -1)],
-    index=0
-)
+col_year1, col_year2 = st.columns([1, 3])
+with col_year1:
+    selected_year = st.selectbox(
+        "选择年份查看地图分布",
+        [str(y) for y in range(2024, 2014, -1)],
+        index=0
+    )
 
-# 获取选中年份数据，转换为 GeoJSON 全称格式
+# 获取选中年份数据
 gdp_selected_year = {province: data[selected_year] for province, data in gdp_data.items()}
 
-# 将数据转换为 GeoJSON 省份名称格式
-map_data = []
-for short_name, value in gdp_selected_year.items():
-    full_name = SHORT_TO_FULL_MAP.get(short_name, short_name)
-    map_data.append({"name": full_name, "value": value})
-
-# 获取最小最大值
+# 计算颜色和数值范围
 min_val = min(gdp_selected_year.values())
 max_val = max(gdp_selected_year.values())
 
-# 添加锚点以便滚动定位
-st.markdown('<div id="province-selector-anchor"></div>', unsafe_allow_html=True)
+def get_color(value):
+    """根据 GDP 值返回颜色"""
+    if value >= 100000:
+        return "#990000"
+    elif value >= 50000:
+        return "#CC3333"
+    elif value >= 30000:
+        return "#FF6666"
+    elif value >= 10000:
+        return "#FFCC99"
+    else:
+        return "#FFFFCC"
 
-# === 地图 HTML ===
-map_html = f'''
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <style>
-        html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; }}
-        #map-container {{ width: 100%; height: 600px; }}
-        /* Toast 提示样式 */
-        #toast {{
-            visibility: hidden;
-            min-width: 250px;
-            background-color: rgba(0, 0, 0, 0.85);
-            color: #fff;
-            text-align: center;
-            border-radius: 8px;
-            padding: 12px 20px;
-            position: fixed;
-            z-index: 9999;
-            left: 50%;
-            top: 20px;
-            transform: translateX(-50%);
-            font-size: 14px;
-            opacity: 0;
-            transition: opacity 0.3s ease;
-        }}
-        #toast.show {{
-            visibility: visible;
-            opacity: 1;
-        }}
-    </style>
-</head>
-<body>
-    <div id="map-container"></div>
-    <div id="toast"></div>
-    <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
-    <script>
-        var chartDom = document.getElementById('map-container');
-        var myChart = echarts.init(chartDom);
+def get_short_name(geojson_name):
+    """将 GeoJSON 名称转换为 GDP 数据简称"""
+    # 先检查是否是南海诸岛等特殊区域
+    if geojson_name in PROVINCE_NAME_MAP:
+        return PROVINCE_NAME_MAP[geojson_name]
+    return geojson_name
 
-        var chinaJson = {china_geo};
+# 创建 Folium 地图
+m = folium.Map(
+    location=[35.8617, 104.1954],  # 中国中心
+    zoom_start=4,
+    min_zoom=3,
+    max_zoom=10,
+    prefer_canvas=True
+)
 
-        echarts.registerMap('china', chinaJson);
+# 准备 GeoJSON 数据，添加 GDP 信息
+def style_function(feature):
+    geojson_name = feature["properties"].get("name", "")
+    short_name = get_short_name(geojson_name)
+    value = gdp_selected_year.get(short_name, 0)
+    return {
+        "fillColor": get_color(value) if value > 0 else "#CCCCCC",
+        "color": "#333",
+        "weight": 0.8,
+        "fillOpacity": 0.85
+    }
 
-        // 省份名称映射：全称 -> 简称
-        var nameMap = {json.dumps(PROVINCE_NAME_MAP)};
+def highlight_function(feature):
+    return {
+        "fillColor": "#FFA500",
+        "fillOpacity": 1,
+        "color": "#333",
+        "weight": 1.5
+    }
 
-        // 特殊区域映射：南海诸岛等 -> 海南（如果 GeoJSON 中包含这些区域）
-        var specialAreaMap = {{
-            "南海诸岛": "海南",
-            "东沙群岛": "海南",
-            "西沙群岛": "海南",
-            "中沙群岛": "海南",
-            "南沙群岛": "海南"
-        }};
+# 添加 GeoJSON 图层
+geojson_layer = folium.GeoJson(
+    china_geo,
+    name="choropleth",
+    style_function=style_function,
+    highlight_function=highlight_function,
+    tooltip=folium.GeoJsonTooltip(
+        fields=["name"],
+        aliases=["省份"],
+        localize=True
+    ),
+    zoom_on_click=False
+).add_to(m)
 
-        var data = {json.dumps(map_data)};
-
-        var option = {{
-            tooltip: {{
-                trigger: 'item',
-                formatter: function(params) {{
-                    if (params.value) {{
-                        return params.name + '<br/>GDP: ' + params.value.toLocaleString() + ' 亿元<br/><br/>点击选择该省份';
-                    }}
-                    return params.name;
-                }}
-            }},
-            visualMap: {{
-                min: {min_val},
-                max: {max_val},
-                left: 'left',
-                top: 'bottom',
-                text: ['高', '低'],
-                calculable: true,
-                inRange: {{
-                    color: ['#FFFFCC', '#FFCC99', '#FF6666', '#CC3333', '#990000']
-                }}
-            }},
-            series: [{{
-                name: 'GDP',
-                type: 'map',
-                map: 'china',
-                roam: true,
-                label: {{
-                    show: false
-                }},
-                emphasis: {{
-                    label: {{
-                        show: true,
-                        color: '#333'
-                    }},
-                    itemStyle: {{
-                        areaColor: '#FFA500'
-                    }}
-                }},
-                data: data
-            }}]
-        }};
-
-        myChart.setOption(option);
-
-        // 显示 Toast 提示
-        function showToast(message) {{
-            var toast = document.getElementById('toast');
-            toast.textContent = message;
-            toast.classList.add('show');
-            setTimeout(function() {{
-                toast.classList.remove('show');
-            }}, 2000);
-        }}
-
-        // 点击事件
-        myChart.on('click', function(params) {{
-            if (params.name) {{
-                // 先检查是否是特殊区域（南海诸岛等）
-                var shortName = specialAreaMap[params.name] || nameMap[params.name] || params.name;
-
-                // 存储到 sessionStorage
-                sessionStorage.setItem('selected_province', shortName);
-
-                // 发送消息给父窗口（Streamlit）
-                window.parent.postMessage({{
-                    type: 'set_province',
-                    province: shortName
-                }}, '*');
-
-                // 显示提示
-                showToast('已选择：' + shortName);
-            }}
-        }});
-
-        window.addEventListener('resize', function() {{
-            myChart.resize();
-        }});
-    </script>
-</body>
-</html>
+# 添加图例
+legend_html = '''
+<div style="position: fixed; bottom: 30px; left: 10px; width: 150px; height: 140px;
+            background-color: white; border:2px solid grey; z-index:9999;
+            font-size:12px; padding: 10px; border-radius: 5px;">
+    <p style="margin: 0 0 10px 0; font-weight: bold;">GDP (亿元)</p>
+    <p style="margin: 3px 0;"><span style="background:#990000; width:15px; height:15px; display:inline-block;"></span> >10 万亿</p>
+    <p style="margin: 3px 0;"><span style="background:#CC3333; width:15px; height:15px; display:inline-block;"></span> 5-10 万亿</p>
+    <p style="margin: 3px 0;"><span style="background:#FF6666; width:15px; height:15px; display:inline-block;"></span> 3-5 万亿</p>
+    <p style="margin: 3px 0;"><span style="background:#FFCC99; width:15px; height:15px; display:inline-block;"></span> 1-3 万亿</p>
+    <p style="margin: 3px 0;"><span style="background:#FFFFCC; width:15px; height:15px; display:inline-block;"></span> <1 万亿</p>
+</div>
 '''
+m.get_root().html.add_child(folium.Element(legend_html))
 
-st.components.v1.html(map_html, height=650)
+# 使用 st_folium 显示地图并捕获点击事件
+map_output = st_folium(
+    m,
+    width=1200,
+    height=600,
+    key="china_map",
+    returned_objects=["last_object_clicked", "last_object_clicked_properties"]
+)
+
+# 处理点击事件
+if map_output and map_output.get("last_object_clicked"):
+    clicked_props = map_output.get("last_object_clicked_properties", {})
+    if clicked_props and "name" in clicked_props:
+        clicked_name = clicked_props["name"]
+        # 转换为简称
+        short_name = get_short_name(clicked_name)
+        if short_name in gdp_data:
+            st.session_state.selected_province = short_name
+            st.session_state.last_clicked = short_name
+            st.session_state.last_clicked_props = clicked_props
+            # 重新运行以更新页面
+            st.rerun()
+
+# 显示最后点击的省份提示
+if st.session_state.last_clicked:
+    st.info(f"📍 当前选中：**{st.session_state.last_clicked}**")
 
 # 省份选择器
 st.markdown("---")
 provinces = list(gdp_data.keys())
-col1, col2 = st.columns([1, 3])
-with col1:
+col_select1, col_select2 = st.columns([1, 3])
+with col_select1:
     selected_province = st.selectbox(
         "选择省份（或点击地图）",
         provinces,
@@ -307,71 +263,12 @@ with col1:
             value=f"{total_growth:.1f}%"
         )
 
-    # 柱状图 HTML
-    bar_html = f'''
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta charset="UTF-8">
-        <style>
-            html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; }}
-            #bar-container {{ width: 100%; height: 350px; }}
-        </style>
-    </head>
-    <body>
-        <div id="bar-container"></div>
-        <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
-        <script>
-            var chartDom = document.getElementById('bar-container');
-            var myChart = echarts.init(chartDom);
-
-            var option = {{
-                title: {{
-                    text: '{selected_province} 近 10 年 GDP 趋势',
-                    left: 'center'
-                }},
-                tooltip: {{
-                    trigger: 'axis',
-                    formatter: function(params) {{
-                        return params[0].name + '年<br/>GDP: ' + params[0].value.toLocaleString() + ' 亿元';
-                    }}
-                }},
-                xAxis: {{
-                    type: 'category',
-                    data: {json.dumps(years_list)},
-                    axisLabel: {{ rotate: 45 }},
-                    name: '年份'
-                }},
-                yAxis: {{
-                    type: 'value',
-                    name: '亿元'
-                }},
-                series: [{{
-                    name: 'GDP',
-                    type: 'bar',
-                    data: {json.dumps(values)},
-                    itemStyle: {{ color: '#5470C6' }},
-                    label: {{ show: false }}
-                }}],
-                grid: {{
-                    left: '10%',
-                    right: '10%',
-                    bottom: '15%',
-                    top: '15%'
-                }}
-            }};
-
-            myChart.setOption(option);
-
-            window.addEventListener('resize', function() {{
-                myChart.resize();
-            }});
-        </script>
-    </body>
-    </html>
-    '''
-
-    st.components.v1.html(bar_html, height=400)
+    # 柱状图
+    chart_data = pd.DataFrame({
+        "年份": years_list,
+        "GDP(亿元)": values
+    })
+    st.bar_chart(chart_data, x="年份", y="GDP(亿元)", use_container_width=True)
 
 with col2:
     st.markdown("#### 📈 GDP 增长率对比")
@@ -387,76 +284,11 @@ with col2:
     growth_data.sort(key=lambda x: x[1], reverse=True)
     top_15 = growth_data[:15]
 
-    growth_bar_html = f'''
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <meta charset="UTF-8">
-        <style>
-            html, body {{ margin: 0; padding: 0; width: 100%; height: 100%; }}
-            #growth-container {{ width: 100%; height: 350px; }}
-        </style>
-    </head>
-    <body>
-        <div id="growth-container"></div>
-        <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
-        <script>
-            var chartDom = document.getElementById('growth-container');
-            var myChart = echarts.init(chartDom);
-
-            var provinces = {json.dumps([x[0] for x in reversed(top_15)])};
-            var growthValues = {json.dumps([x[1] for x in reversed(top_15)])};
-
-            var option = {{
-                title: {{
-                    text: '10 年 GDP 累计增长率 TOP 15',
-                    left: 'center'
-                }},
-                tooltip: {{
-                    trigger: 'axis',
-                    formatter: function(params) {{
-                        return params[0].name + '<br/>增长率：' + params[0].value + '%';
-                    }}
-                }},
-                grid: {{
-                    left: '25%',
-                    right: '10%',
-                    bottom: '15%',
-                    top: '15%'
-                }},
-                xAxis: {{
-                    type: 'value',
-                    name: '增长率 (%)'
-                }},
-                yAxis: {{
-                    type: 'category',
-                    data: provinces,
-                    axisLabel: {{ interval: 0 }}
-                }},
-                series: [{{
-                    name: '增长率',
-                    type: 'bar',
-                    data: growthValues,
-                    itemStyle: {{ color: '#91CC75' }},
-                    label: {{
-                        show: true,
-                        position: 'right',
-                        formatter: '{{c}}%'
-                    }}
-                }}]
-            }};
-
-            myChart.setOption(option);
-
-            window.addEventListener('resize', function() {{
-                myChart.resize();
-            }});
-        </script>
-    </body>
-    </html>
-    '''
-
-    st.components.v1.html(growth_bar_html, height=400)
+    growth_df = pd.DataFrame({
+        "省份": [x[0] for x in reversed(top_15)],
+        "增长率 (%)": [x[1] for x in reversed(top_15)]
+    })
+    st.bar_chart(growth_df, x="省份", y="增长率 (%)", use_container_width=True)
 
     # 排名信息
     st.markdown("##### 🏆 2024 年 GDP 排名 TOP 5")
