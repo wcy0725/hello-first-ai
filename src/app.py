@@ -1,9 +1,5 @@
 """
 中国各省 GDP 数据可视化看板
-
-依赖变更：folium/streamlit-folium → streamlit-echarts（已在 pyproject.toml 中）
-- st_echarts events 参数在点击时直接返回 params.name（省份全称），无需解析 tooltip
-- st.fragment 负责省份下拉列表框 + 详情的局部刷新
 """
 
 import streamlit as st
@@ -62,22 +58,18 @@ if "selected_province" not in st.session_state:
 
 # ── 标题 ──────────────────────────────────────────────────────────────────────
 st.title("🌏 中国各省 GDP 数据可视化看板")
-st.markdown("点击地图上的省份，下方下拉列表框将**自动联动**更新（`st.fragment` 局部刷新）")
 
-# ── 年份选择（fragment 外，切换年份触发完整 rerun 重绘地图颜色）────────────────
-col_year, _ = st.columns([1, 3])
-with col_year:
-    selected_year = st.selectbox(
-        "选择年份查看地图分布",
-        [str(y) for y in range(2024, 2014, -1)],
-        index=0,
-        key="year_selector",
-    )
+# ── 年份选择 ──────────────────────────────────────────────────────────────────
+selected_year = st.selectbox(
+    "选择年份查看地图分布",
+    [str(y) for y in range(2024, 2014, -1)],
+    index=0,
+    key="year_selector",
+)
 
 gdp_selected_year = {p: data[selected_year] for p, data in gdp_data.items()}
 
-# ── ECharts 地图（fragment 外）────────────────────────────────────────────────
-# 系列数据：GeoJSON 全称 → 对应年份 GDP 值
+# ── 系列数据 ──────────────────────────────────────────────────────────────────
 series_data = [
     {"name": full_name, "value": gdp_selected_year.get(short_name, 0)}
     for full_name, short_name in PROVINCE_NAME_MAP.items()
@@ -100,7 +92,7 @@ echarts_options = {
     "series": [{
         "name": f"{selected_year} 年 GDP",
         "type": "map",
-        "map": "china_custom",   # 与下方 Map("china_custom", ...) 对应
+        "map": "china_custom",
         "roam": True,
         "label": {"show": False},
         "emphasis": {
@@ -112,32 +104,33 @@ echarts_options = {
     }],
 }
 
-# events：点击省份时返回 params.name（GeoJSON 中的全称，如"广东省"）
-# st_echarts 会在组件值变化时触发完整 app rerun，此处 fragment 运行前完成 session_state 更新
-clicked = st_echarts(
-    options=echarts_options,
-    events={"click": "function(params) { return params.name; }"},
-    map=Map("china_custom", china_geo),
-    height="600px",
-    key="china_map",
-)
-
-# ── 地图点击检测：events 返回 {"chart_event": 省份名} ─────────────────────────────
-if isinstance(clicked, dict) and clicked.get("chart_event"):
-    short_name = get_short_name(clicked["chart_event"])
-    if short_name in gdp_data and short_name != st.session_state.selected_province:
-        st.session_state.selected_province = short_name
-        st.session_state["province_selector"] = short_name
-
-st.markdown("---")
-
 # ════════════════════════════════════════════════════════════════════════════
-#  @st.fragment：省份下拉列表框 + 详情（局部刷新，地图不重绘）
+#  左右布局：地图 | 省份详情
 # ════════════════════════════════════════════════════════════════════════════
-@st.fragment
-def province_detail_fragment():
-    col_select, _ = st.columns([1, 3])
-    with col_select:
+col_map, col_detail = st.columns(2)
+
+with col_map:
+    clicked = st_echarts(
+        options=echarts_options,
+        events={"click": "function(params) { return params.name; }"},
+        map=Map("china_custom", china_geo),
+        height="600px",
+        key="china_map",
+    )
+
+    # ── 地图点击检测 ─────────────────────────────────────────────────────────
+    if isinstance(clicked, dict) and clicked.get("chart_event"):
+        short_name = get_short_name(clicked["chart_event"])
+        if short_name in gdp_data and short_name != st.session_state.selected_province:
+            st.session_state.selected_province = short_name
+            st.session_state["province_selector"] = short_name
+
+with col_detail:
+    # ════════════════════════════════════════════════════════════════════════
+    #  @st.fragment：省份详情（局部刷新）
+    # ════════════════════════════════════════════════════════════════════════
+    @st.fragment
+    def province_detail_fragment():
         current_idx = (
             provinces.index(st.session_state.selected_province)
             if st.session_state.selected_province in provinces
@@ -150,16 +143,12 @@ def province_detail_fragment():
             key="province_selector",
         )
 
-    if selected_province != st.session_state.selected_province:
-        st.session_state.selected_province = selected_province
+        if selected_province != st.session_state.selected_province:
+            st.session_state.selected_province = selected_province
 
-    province = st.session_state.selected_province
-    st.info(f"📍 当前选中：**{province}**")
-    st.markdown("---")
+        province = st.session_state.selected_province
+        st.info(f"📍 当前选中：**{province}**")
 
-    col1, col2 = st.columns(2)
-
-    with col1:
         st.markdown(f"#### 📊 {province} GDP 详情")
         province_data = gdp_data[province]
         years_list = list(province_data.keys())
@@ -181,7 +170,6 @@ def province_detail_fragment():
         chart_df = pd.DataFrame({"年份": years_list, "GDP(亿元)": values})
         st.bar_chart(chart_df, x="年份", y="GDP(亿元)", use_container_width=True)
 
-    with col2:
         st.markdown("#### 📈 GDP 增长率对比（TOP 15）")
         growth_data = sorted(
             [
@@ -197,17 +185,9 @@ def province_detail_fragment():
         })
         st.bar_chart(growth_df, x="省份", y="增长率 (%)", use_container_width=True)
 
-        st.markdown("##### 🏆 2024 年 GDP 排名 TOP 5")
-        for i, (p, gdp) in enumerate(
-            sorted(gdp_2024.items(), key=lambda x: x[1], reverse=True)[:5], 1
-        ):
-            medal = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"][i - 1]
-            st.markdown(f"{medal} **{p}**: {gdp:,.0f} 亿元")
+    province_detail_fragment()
 
-
-province_detail_fragment()
-
-# ── 底部数据表格（fragment 外，不受任何 fragment rerun 影响）─────────────────
+# ── 底部数据表格 ──────────────────────────────────────────────────────────────
 st.markdown("---")
 st.markdown("#### 📋 各省 GDP 数据汇总")
 
