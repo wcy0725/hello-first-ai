@@ -122,9 +122,9 @@ clicked = st_echarts(
     key="china_map",
 )
 
-# ── 地图点击检测：直接拿到省份全称，转短名更新 session_state ──────────────────
-if isinstance(clicked, str) and clicked:
-    short_name = get_short_name(clicked)
+# ── 地图点击检测：events 返回 {"chart_event": 省份名} ─────────────────────────────
+if isinstance(clicked, dict) and clicked.get("chart_event"):
+    short_name = get_short_name(clicked["chart_event"])
     if short_name in gdp_data and short_name != st.session_state.selected_province:
         st.session_state.selected_province = short_name
         st.session_state["province_selector"] = short_name
