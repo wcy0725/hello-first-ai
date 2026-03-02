@@ -70,11 +70,13 @@ selected_year = st.selectbox(
 gdp_selected_year = {p: data[selected_year] for p, data in gdp_data.items()}
 
 # ── 系列数据 ──────────────────────────────────────────────────────────────────
-series_data = [
-    {"name": full_name, "value": gdp_selected_year.get(short_name, 0)}
-    for full_name, short_name in PROVINCE_NAME_MAP.items()
-    if full_name not in _ISLAND_FEATURES and short_name in gdp_selected_year
-]
+series_data = []
+for full_name, short_name in PROVINCE_NAME_MAP.items():
+    if full_name not in _ISLAND_FEATURES and short_name in gdp_selected_year:
+        item = {"name": full_name, "value": gdp_selected_year.get(short_name, 0)}
+        if short_name == "广东":
+            item["selected"] = True
+        series_data.append(item)
 
 echarts_options = {
     "tooltip": {"trigger": "item", "formatter": "{b}<br/>GDP：{c} 亿元"},
@@ -147,7 +149,7 @@ with col_detail:
             st.session_state.selected_province = selected_province
 
         province = st.session_state.selected_province
-        st.info(f"📍 当前选中：**{province}**")
+
 
         st.markdown(f"#### 📊 {province} GDP 详情")
         province_data = gdp_data[province]
@@ -158,14 +160,65 @@ with col_detail:
             round((values[i] - values[i - 1]) / values[i - 1] * 100, 2)
             for i in range(1, len(values))
         ]
+
+        # 自定义指标卡片样式
+        metric_style = """
+        <style>
+        .metric-card {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border-radius: 12px;
+            padding: 16px 20px;
+            color: white;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        .metric-label {
+            font-size: 14px;
+            opacity: 0.9;
+            margin-bottom: 4px;
+        }
+        .metric-value {
+            font-size: 24px;
+            font-weight: bold;
+        }
+        .metric-unit {
+            font-size: 14px;
+            color: rgba(255,255,255,0.7);
+            margin-left: 4px;
+        }
+        .metric-delta {
+            font-size: 13px;
+            margin-top: 4px;
+            opacity: 0.85;
+        }
+        </style>
+        """
+        st.markdown(metric_style, unsafe_allow_html=True)
+
         m1, m2, m3 = st.columns(3)
         with m1:
-            st.metric("2024 年 GDP", f"{values[-1]:,.0f} 亿元", f"{growth_rates[-1]:.2f}% (同比)")
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-label">2024 年 GDP</div>
+                <div><span class="metric-value">{values[-1]:,.0f}</span><span class="metric-unit">亿元</span></div>
+                <!--div class="metric-delta">📈 {growth_rates[-1]:.2f}% (同比)</div-->
+            </div>
+            """, unsafe_allow_html=True)
         with m2:
-            st.metric("2015 年 GDP", f"{values[0]:,.0f} 亿元")
+            st.markdown(f"""
+            <div class="metric-card" style="background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);">
+                <div class="metric-label">2015 年 GDP</div>
+                <div><span class="metric-value">{values[0]:,.0f}</span><span class="metric-unit">亿元</span></div>
+            </div>
+            """, unsafe_allow_html=True)
         with m3:
             total_growth = (values[-1] - values[0]) / values[0] * 100
-            st.metric("10 年累计增长", f"{total_growth:.1f}%")
+            st.markdown(f"""
+            <div class="metric-card" style="background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);">
+                <div class="metric-label">10 年累计增长</div>
+                <div><span class="metric-value">{total_growth:.1f}</span><span class="metric-unit">%</span></div>
+            </div>
+            """, unsafe_allow_html=True)
 
         chart_df = pd.DataFrame({"年份": years_list, "GDP(亿元)": values})
         st.bar_chart(chart_df, x="年份", y="GDP(亿元)", use_container_width=True)
